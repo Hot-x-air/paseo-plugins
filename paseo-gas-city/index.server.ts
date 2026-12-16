@@ -5,6 +5,7 @@ import {
   dispatchWork,
   gasCitySettings,
   getCityRigSnapshot,
+  getWorkDetail,
   listAttention,
   listConvoys,
   listEvents,
@@ -22,6 +23,7 @@ export default function contribute(server: PluginServerContext) {
   server.handle(listSessions, handlers.listSessions);
   server.handle(listConvoys, handlers.listConvoys);
   server.handle(listWork, handlers.listWork);
+  server.handle(getWorkDetail, handlers.getWorkDetail);
   server.handle(listEvents, handlers.listEvents);
   server.handle(listAttention, handlers.listAttention);
   server.handle(dispatchWork, handlers.dispatchWork);

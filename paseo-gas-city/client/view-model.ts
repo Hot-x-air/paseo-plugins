@@ -13,6 +13,7 @@ export type DashboardRow =
   | { kind: "attention"; item: AttentionItem }
   | { kind: "session"; item: GasCitySession }
   | { kind: "convoy"; item: GasCityConvoy }
+  | { kind: "fold"; hidden: number; showing: boolean }
   | { kind: "work"; item: GasCityWorkItem }
   | { kind: "event"; item: GasCityEvent };
 
@@ -34,9 +35,12 @@ export interface DashboardData {
     | {
         scope: "city" | "rig-and-unattributed";
         items: readonly GasCityConvoy[];
+        hiddenPlumbing: number;
         truncated: boolean;
       }
     | undefined;
+  /** The operator asked to see auto-created input and sling convoys. */
+  showPlumbing?: boolean;
   work:
     | { scope: "city" | "rig"; items: readonly GasCityWorkItem[]; truncated: boolean }
     | undefined;
@@ -57,6 +61,22 @@ function withEmptyRow<T>(items: readonly T[], message: string, wrap: (item: T) =
   return items.length > 0 ? items.map(wrap) : [{ kind: "empty", message } satisfies DashboardRow];
 }
 
+const STUCK_STATE = /stuck|error|fail|quarantin|blocked|waiting|pending|crash/i;
+
+/** Lower ranks first: needs input, stuck, running, then the rest. */
+function sessionRank(session: GasCitySession): number {
+  if (session.needsInput) return 0;
+  if (STUCK_STATE.test(session.state)) return 1;
+  if (session.running) return 2;
+  return 3;
+}
+
+function workRank(item: GasCityWorkItem): number {
+  if (item.status === "in_progress") return 0;
+  if (item.status === "closed") return 2;
+  return 1;
+}
+
 export function buildDashboardSections(data: DashboardData): DashboardSection[] {
   const attention = [...(data.attention?.items ?? [])].sort((left, right) => {
     const bySeverity = severityOrder[left.severity] - severityOrder[right.severity];
@@ -64,7 +84,8 @@ export function buildDashboardSections(data: DashboardData): DashboardSection[] 
     return timestamp(right.observedAt) - timestamp(left.observedAt);
   });
   const sessions = [...(data.sessions?.items ?? [])].sort((left, right) => {
-    if (left.running !== right.running) return left.running ? -1 : 1;
+    const byRank = sessionRank(left) - sessionRank(right);
+    if (byRank !== 0) return byRank;
     return (
       timestamp(right.lastActiveAt ?? right.createdAt) -
       timestamp(left.lastActiveAt ?? left.createdAt)
@@ -83,6 +104,8 @@ export function buildDashboardSections(data: DashboardData): DashboardSection[] 
     (left, right) => right.sequence - left.sequence,
   );
   const work = [...(data.work?.items ?? [])].sort((left, right) => {
+    const byRank = workRank(left) - workRank(right);
+    if (byRank !== 0) return byRank;
     const leftPriority = left.priority ?? Number.MAX_SAFE_INTEGER;
     const rightPriority = right.priority ?? Number.MAX_SAFE_INTEGER;
     if (leftPriority !== rightPriority) return leftPriority - rightPriority;
@@ -114,22 +137,19 @@ export function buildDashboardSections(data: DashboardData): DashboardSection[] 
       truncated: data.sessions?.truncated ?? false,
     },
     {
+      id: "work",
+      title: data.work?.scope === "rig" ? "Work · mapped rig" : "Work · city-wide",
+      data: withEmptyRow(work, "No work in this scope.", (item) => ({ kind: "work", item })),
+      truncated: data.work?.truncated ?? false,
+    },
+    {
       id: "convoys",
       title:
         data.convoys?.scope === "rig-and-unattributed"
           ? "Convoys · mapped rig + unattributed"
           : "Convoys · city-wide",
-      data: withEmptyRow(convoys, "No convoys in this scope.", (item) => ({
-        kind: "convoy",
-        item,
-      })),
+      data: convoyRows(convoys, data.convoys?.hiddenPlumbing ?? 0, data.showPlumbing ?? false),
       truncated: data.convoys?.truncated ?? false,
-    },
-    {
-      id: "work",
-      title: data.work?.scope === "rig" ? "Work · mapped rig" : "Work · city-wide",
-      data: withEmptyRow(work, "No work in this scope.", (item) => ({ kind: "work", item })),
-      truncated: data.work?.truncated ?? false,
     },
     {
       id: "events",
@@ -143,6 +163,30 @@ export function buildDashboardSections(data: DashboardData): DashboardSection[] 
   ];
 }
 
+function convoyRows(
+  convoys: readonly GasCityConvoy[],
+  hidden: number,
+  showing: boolean,
+): DashboardRow[] {
+  const plumbing = convoys.filter((convoy) => convoy.plumbing).length;
+  const fold: DashboardRow[] =
+    hidden > 0 || (showing && plumbing > 0)
+      ? [{ kind: "fold", hidden: showing ? plumbing : hidden, showing }]
+      : [];
+  const rows = convoys.map((item) => ({ kind: "convoy", item }) satisfies DashboardRow);
+  if (rows.length === 0 && fold.length === 0) {
+    return [{ kind: "empty", message: "No convoys in this scope." }];
+  }
+  return [...fold, ...rows];
+}
+
+export function foldLabel(row: { hidden: number; showing: boolean }): string {
+  const noun = row.hidden === 1 ? "auto-created convoy" : "auto-created convoys";
+  return row.showing
+    ? `Showing ${row.hidden} ${noun} · Hide`
+    : `${row.hidden} ${noun} hidden · Show all`;
+}
+
 export type RefreshPresentation =
   | { state: "loading"; label: string }
   | { state: "error"; label: string }
@@ -154,6 +198,7 @@ export function presentSection(
   section: DashboardSection,
   query: { hasData: boolean; isPending: boolean; isFetching: boolean; error: unknown },
 ): DashboardSection {
+  const reason = query.error instanceof Error ? ` ${query.error.message}` : "";
   if (!query.hasData && query.isPending) {
     return {
       ...section,
@@ -169,7 +214,7 @@ export function presentSection(
         {
           kind: "status",
           tone: "error",
-          message: `Could not load ${section.title.toLowerCase()}.`,
+          message: `Could not load ${section.title.toLowerCase()}.${reason}`,
         },
       ],
     };
@@ -178,7 +223,11 @@ export function presentSection(
     return {
       ...section,
       data: [
-        { kind: "status", tone: "stale", message: "Refresh failed. Showing stale data." },
+        {
+          kind: "status",
+          tone: "stale",
+          message: `Refresh failed. Showing stale data.${reason}`,
+        },
         ...section.data,
       ],
     };
@@ -199,12 +248,21 @@ export function refreshPresentation(input: {
   isPending: boolean;
   isFetching: boolean;
   error: unknown;
+  /** Which part failed, for example "sessions", so the label says whether it matters. */
+  failedPart?: string | null;
   refreshedAt?: string | null;
 }): RefreshPresentation {
+  const detail = [
+    input.failedPart,
+    input.error instanceof Error ? input.error.message.replace(/\.$/, "") : null,
+  ]
+    .filter(Boolean)
+    .join(": ");
+  const what = detail ? ` (${detail})` : "";
   if (!input.hasData && input.isPending) return { state: "loading", label: "Loading live data" };
-  if (!input.hasData && input.error) return { state: "error", label: "Load failed" };
+  if (!input.hasData && input.error) return { state: "error", label: `Load failed${what}` };
   if (input.hasData && input.error)
-    return { state: "stale", label: "Refresh failed · showing stale data" };
+    return { state: "stale", label: `Refresh failed${what} · showing stale data` };
   if (input.hasData && input.isFetching)
     return { state: "refreshing", label: "Refreshing stale data" };
   if (input.refreshedAt) {
@@ -306,16 +364,41 @@ export function parseSlingArguments(input: string): SlingArguments | null {
   return { beadId: tokens[0] ?? "", agent: tokens[1] ?? "" };
 }
 
-export function sessionAccessibilityLabel(session: GasCitySession): string {
-  const state = session.running ? "running" : session.state;
-  const rig = session.rigName ? `Rig ${session.rigName}` : "City session";
-  const activity = session.activity ? `Activity ${session.activity}` : "No reported activity";
-  return `${session.title}. ${state}. ${rig}. Provider ${session.provider}. ${activity}.`;
+export function sessionName(session: GasCitySession): string {
+  return session.agentName ?? session.title;
 }
 
-export function convoyProgress(convoy: GasCityConvoy): string {
-  if (convoy.closedWork === null || convoy.totalWork === null) return "Progress unavailable";
-  return `${convoy.closedWork} of ${convoy.totalWork} work items closed`;
+/** The role, left out when it only repeats the agent's name. */
+export function sessionRole(session: GasCitySession): string | null {
+  if (session.system) return "system";
+  return session.role && session.role !== sessionName(session) ? session.role : null;
+}
+
+export function sessionAccessibilityLabel(session: GasCitySession): string {
+  return [
+    sessionName(session),
+    sessionRole(session),
+    session.needsInput ? "needs input" : session.running ? "running" : session.state,
+    session.activeWorkTitle ? `Working on ${session.activeWorkTitle}` : null,
+    session.rigName ? `Rig ${session.rigName}` : null,
+    session.provider ? `Provider ${session.provider}` : null,
+  ]
+    .filter(Boolean)
+    .join(". ")
+    .concat(".");
+}
+
+/** done/total from the convoy's tracked beads, or null when there is nothing to count. */
+export function convoyProgress(convoy: GasCityConvoy): string | null {
+  if (convoy.closedWork === null || convoy.totalWork === null || convoy.totalWork === 0) {
+    return null;
+  }
+  return `${convoy.closedWork}/${convoy.totalWork} done`;
+}
+
+/** Joins the row fields that have a value; empty ones are left out, not filled with placeholders. */
+export function metaLine(...parts: ReadonlyArray<string | null | undefined | false>): string {
+  return parts.filter((part): part is string => Boolean(part)).join(" · ");
 }
 
 export const CITY_SCREEN_ID = "city";

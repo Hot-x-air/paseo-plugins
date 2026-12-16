@@ -9,6 +9,12 @@ const MAX_REDIRECTS = 3;
 
 const nonnegativeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const optionalString = z.string().optional();
+// Values are strings today; accept any JSON so a Gas City change cannot fail the whole list.
+const metadataRecord = z.record(z.string(), z.unknown()).optional();
+const dependencyList = z
+  .array(z.object({ depends_on_id: z.string(), type: optionalString }))
+  .nullable()
+  .optional();
 const nullableItems = <T extends z.ZodType>(item: T, maximum: number) =>
   z.object({
     items: z.array(item).max(maximum).nullable(),
@@ -18,254 +24,226 @@ const nullableItems = <T extends z.ZodType>(item: T, maximum: number) =>
     partial_errors: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
   });
 
-export const UpstreamHealthSchema = z
-  .object({
-    status: z.string(),
-    version: z.string(),
-    build_id: optionalString,
-    uptime_sec: nonnegativeInteger,
-    cities_total: nonnegativeInteger,
-    cities_running: nonnegativeInteger,
-    packs_lock_sha256: optionalString,
-    startup: z
-      .object({
-        ready: z.boolean(),
-        phase: optionalString,
-        phases_completed: z
-          .array(z.string())
-          .max(GAS_CITY_LIMITS.diagnostics)
-          .nullable()
-          .optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
+export const UpstreamHealthSchema = z.object({
+  status: z.string(),
+  version: z.string(),
+  build_id: optionalString,
+  uptime_sec: nonnegativeInteger,
+  cities_total: nonnegativeInteger,
+  cities_running: nonnegativeInteger,
+  packs_lock_sha256: optionalString,
+  startup: z
+    .object({
+      ready: z.boolean(),
+      phase: optionalString,
+      phases_completed: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
+    })
+    .optional(),
+});
 
-export const UpstreamCitySchema = z
-  .object({
-    name: z.string(),
-    path: z.string(),
-    running: z.boolean(),
-    status: optionalString,
-    error: optionalString,
-    phases_completed: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
-  })
-  .strict();
+export const UpstreamCitySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  running: z.boolean(),
+  status: optionalString,
+  error: optionalString,
+  phases_completed: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
+});
 
-export const UpstreamCitiesSchema = z
-  .object({
-    items: z.array(UpstreamCitySchema).max(GAS_CITY_LIMITS.cities).nullable(),
-    total: nonnegativeInteger,
-  })
-  .strict();
+export const UpstreamCitiesSchema = z.object({
+  items: z.array(UpstreamCitySchema).max(GAS_CITY_LIMITS.cities).nullable(),
+  total: nonnegativeInteger,
+});
 
-const UpstreamRigGitSchema = z
-  .object({
-    branch: z.string(),
-    clean: z.boolean(),
-    changed_files: nonnegativeInteger,
-    ahead: nonnegativeInteger,
-    behind: nonnegativeInteger,
-  })
-  .strict();
+const UpstreamRigGitSchema = z.object({
+  branch: z.string(),
+  clean: z.boolean(),
+  changed_files: nonnegativeInteger,
+  ahead: nonnegativeInteger,
+  behind: nonnegativeInteger,
+});
 
-export const UpstreamRigSchema = z
-  .object({
-    name: z.string(),
-    path: z.string(),
-    suspended: z.boolean(),
-    prefix: optionalString,
-    default_branch: optionalString,
-    default_sling_target: optionalString,
-    agent_count: nonnegativeInteger,
-    running_count: nonnegativeInteger,
-    last_activity: optionalString,
-    git: UpstreamRigGitSchema.optional(),
-  })
-  .strict();
+export const UpstreamRigSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  suspended: z.boolean(),
+  prefix: optionalString,
+  default_branch: optionalString,
+  default_sling_target: optionalString,
+  agent_count: nonnegativeInteger,
+  running_count: nonnegativeInteger,
+  last_activity: optionalString,
+  git: UpstreamRigGitSchema.optional(),
+});
 
-export const UpstreamRigsSchema = nullableItems(UpstreamRigSchema, GAS_CITY_LIMITS.rigs).strict();
+export const UpstreamRigsSchema = nullableItems(UpstreamRigSchema, GAS_CITY_LIMITS.rigs);
 
 const countGroup = (keys: readonly string[]) =>
-  z.object(Object.fromEntries(keys.map((key) => [key, nonnegativeInteger]))).strict();
+  z.object(Object.fromEntries(keys.map((key) => [key, nonnegativeInteger])));
 
-export const UpstreamStatusSchema = z
-  .object({
-    name: z.string(),
-    path: z.string(),
-    version: optionalString,
-    uptime_sec: nonnegativeInteger,
-    suspended: z.boolean(),
-    agent_count: nonnegativeInteger,
-    rig_count: nonnegativeInteger,
-    running: nonnegativeInteger,
-    agents: countGroup(["total", "running", "suspended", "quarantined"]),
-    rigs: countGroup(["total", "suspended"]),
-    work: countGroup(["in_progress", "ready", "open"]),
-    mail: z.object({}).passthrough(),
-    session_counts_detail: countGroup(["active", "suspended"]).optional(),
-    partial: z.boolean().optional(),
-    partial_errors: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
-    agent_details: z.array(z.unknown()).nullable().optional(),
-    named_session_details: z.array(z.unknown()).nullable().optional(),
-    rig_details: z.array(z.unknown()).nullable().optional(),
-    beads: z.unknown().optional(),
-    beads_version: optionalString,
-    dolt_version: optionalString,
-    conditional_writes: z.unknown().optional(),
-    store_health: z.unknown().optional(),
-  })
-  .strict();
+export const UpstreamStatusSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  version: optionalString,
+  uptime_sec: nonnegativeInteger,
+  suspended: z.boolean(),
+  agent_count: nonnegativeInteger,
+  rig_count: nonnegativeInteger,
+  running: nonnegativeInteger,
+  agents: countGroup(["total", "running", "suspended", "quarantined"]),
+  rigs: countGroup(["total", "suspended"]),
+  work: countGroup(["in_progress", "ready", "open"]),
+  mail: z.object({}),
+  session_counts_detail: countGroup(["active", "suspended"]).optional(),
+  partial: z.boolean().optional(),
+  partial_errors: z.array(z.string()).max(GAS_CITY_LIMITS.diagnostics).nullable().optional(),
+  agent_details: z.array(z.unknown()).nullable().optional(),
+  named_session_details: z.array(z.unknown()).nullable().optional(),
+  rig_details: z.array(z.unknown()).nullable().optional(),
+  beads: z.unknown().optional(),
+  beads_version: optionalString,
+  dolt_version: optionalString,
+  conditional_writes: z.unknown().optional(),
+  store_health: z.unknown().optional(),
+});
 
-export const UpstreamSessionSchema = z
-  .object({
-    id: z.string(),
-    kind: optionalString,
-    template: z.string(),
-    state: z.string(),
-    reason: optionalString,
-    title: z.string(),
-    alias: optionalString,
-    provider: z.string(),
-    display_name: optionalString,
-    session_name: z.string(),
-    work_dir: optionalString,
-    created_at: z.string(),
-    last_active: optionalString,
-    last_nudge_delivered_at: optionalString,
-    attached: z.boolean(),
-    rig: optionalString,
-    pool: optionalString,
-    agent_kind: optionalString,
-    agent_name: optionalString,
-    running: z.boolean(),
-    active_bead: optionalString,
-    last_output: optionalString,
-    model: optionalString,
-    context_pct: z.number().int().optional(),
-    context_window: z.number().int().optional(),
-    activity: optionalString,
-    submission_capabilities: z
-      .object({
-        message: z.boolean().optional(),
-        submit: z.boolean().optional(),
-        respond: z.boolean().optional(),
-      })
-      .passthrough()
-      .optional(),
-    configured_named_session: z.boolean().optional(),
-    options: z.record(z.string(), z.string()).optional(),
-    metadata: z.record(z.string(), z.string()).optional(),
-  })
-  .strict();
+export const UpstreamSessionSchema = z.object({
+  id: z.string(),
+  kind: optionalString,
+  template: z.string(),
+  state: z.string(),
+  reason: optionalString,
+  title: z.string(),
+  alias: optionalString,
+  provider: optionalString,
+  display_name: optionalString,
+  session_name: z.string(),
+  work_dir: optionalString,
+  created_at: z.string(),
+  last_active: optionalString,
+  last_nudge_delivered_at: optionalString,
+  attached: z.boolean(),
+  rig: optionalString,
+  pool: optionalString,
+  agent_kind: optionalString,
+  agent_name: optionalString,
+  running: z.boolean(),
+  active_bead: optionalString,
+  last_output: optionalString,
+  model: optionalString,
+  context_pct: z.number().int().optional(),
+  context_window: z.number().int().optional(),
+  activity: optionalString,
+  submission_capabilities: z
+    .object({
+      message: z.boolean().optional(),
+      submit: z.boolean().optional(),
+      respond: z.boolean().optional(),
+    })
+
+    .optional(),
+  configured_named_session: z.boolean().optional(),
+  options: metadataRecord,
+  metadata: metadataRecord,
+});
 
 export const UpstreamSessionsSchema = nullableItems(
   UpstreamSessionSchema,
   GAS_CITY_LIMITS.sessions,
-).strict();
+);
 
-export const UpstreamConvoySchema = z
-  .object({
-    id: z.string(),
-    title: z.string(),
-    status: z.string(),
-    issue_type: z.string(),
-    created_at: z.string(),
-    updated_at: optionalString,
-    priority: z.number().int().min(0).max(4).optional(),
-    assignee: optionalString,
-    is_blocked: z.boolean().optional(),
-    metadata: z.record(z.string(), z.string()).optional(),
-  })
-  .passthrough();
+export const UpstreamConvoySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  issue_type: z.string(),
+  created_at: z.string(),
+  updated_at: optionalString,
+  priority: z.number().int().min(0).max(4).optional(),
+  assignee: optionalString,
+  is_blocked: z.boolean().optional(),
+  metadata: metadataRecord,
+  dependencies: dependencyList,
+});
 
-export const UpstreamConvoysSchema = nullableItems(
-  UpstreamConvoySchema,
-  GAS_CITY_LIMITS.convoys,
-).strict();
+export const UpstreamConvoysSchema = nullableItems(UpstreamConvoySchema, GAS_CITY_LIMITS.convoys);
 
-export const UpstreamEventSchema = z
-  .object({
-    seq: nonnegativeInteger,
-    type: z.string(),
-    ts: z.string(),
-    actor: z.string(),
-    subject: optionalString,
-    message: optionalString,
-    city: optionalString,
-    session_id: optionalString,
-    run_id: optionalString,
-    step_id: optionalString,
-    payload: z.unknown().optional(),
-    workflow: z.unknown().optional(),
-  })
-  .strict();
+export const UpstreamEventSchema = z.object({
+  seq: nonnegativeInteger,
+  type: z.string(),
+  ts: z.string(),
+  actor: z.string(),
+  subject: optionalString,
+  message: optionalString,
+  city: optionalString,
+  session_id: optionalString,
+  run_id: optionalString,
+  step_id: optionalString,
+  payload: z.unknown().optional(),
+  workflow: z.unknown().optional(),
+});
 
-export const UpstreamEventsSchema = nullableItems(z.unknown(), GAS_CITY_LIMITS.events).strict();
+export const UpstreamEventsSchema = nullableItems(z.unknown(), GAS_CITY_LIMITS.events);
 
-export const UpstreamSupervisorEventsSchema = z
-  .object({
-    event_cursor: z.string(),
-    items: z.array(z.unknown()).max(GAS_CITY_LIMITS.events).nullable(),
-    total: nonnegativeInteger,
-  })
-  .strict();
+export const UpstreamSupervisorEventsSchema = z.object({
+  event_cursor: z.string(),
+  items: z.array(z.unknown()).max(GAS_CITY_LIMITS.events).nullable(),
+  total: nonnegativeInteger,
+});
 
-export const UpstreamWorkItemSchema = z
-  .object({
-    id: z.string(),
-    title: z.string(),
-    status: z.string(),
-    issue_type: z.string(),
-    priority: z.number().int().min(0).max(4).optional(),
-    created_at: z.string(),
-    updated_at: optionalString,
-    assignee: optionalString,
-    is_blocked: z.boolean().optional(),
-  })
-  .passthrough();
+export const UpstreamWorkItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.string(),
+  issue_type: z.string(),
+  priority: z.number().int().min(0).max(4).optional(),
+  created_at: z.string(),
+  updated_at: optionalString,
+  assignee: optionalString,
+  is_blocked: z.boolean().optional(),
+});
+
+// One bead from /bead/{id}: work items and convoys share this shape.
+export const UpstreamBeadSchema = UpstreamWorkItemSchema.extend({
+  description: optionalString,
+  metadata: metadataRecord,
+  dependencies: dependencyList,
+});
 
 export const UpstreamWorkItemsSchema = nullableItems(
   UpstreamWorkItemSchema,
   GAS_CITY_LIMITS.workItems,
-).strict();
+);
 
 export const UpstreamPendingSchema = nullableItems(
-  z
-    .object({
-      session_id: z.string(),
-      request_id: z.string(),
-      kind: z.string(),
-    })
-    .strict(),
+  z.object({
+    session_id: z.string(),
+    request_id: z.string(),
+    kind: z.string(),
+  }),
   GAS_CITY_LIMITS.attentionItems,
-).strict();
+);
 
-export const UpstreamSlingResultSchema = z
-  .object({
-    status: z.string(),
-    target: z.string(),
-    formula: optionalString,
-    bead: optionalString,
-    workflow_id: optionalString,
-    root_bead_id: optionalString,
-    attached_bead_id: optionalString,
-    mode: optionalString,
-    warnings: z.array(z.string()).max(GAS_CITY_LIMITS.warnings).nullable().optional(),
-    dashboard_url: optionalString,
-    run: z.unknown().optional(),
-  })
-  .strict();
+export const UpstreamSlingResultSchema = z.object({
+  status: z.string(),
+  target: z.string(),
+  formula: optionalString,
+  bead: optionalString,
+  workflow_id: optionalString,
+  root_bead_id: optionalString,
+  attached_bead_id: optionalString,
+  mode: optionalString,
+  warnings: z.array(z.string()).max(GAS_CITY_LIMITS.warnings).nullable().optional(),
+  dashboard_url: optionalString,
+  run: z.unknown().optional(),
+});
 
-export const UpstreamSessionActionResultSchema = z
-  .object({
-    status: z.string(),
-    id: optionalString,
-    request_id: optionalString,
-    event_cursor: z.union([z.string(), z.number().int().nonnegative()]).optional(),
-  })
-  .strict();
+export const UpstreamSessionActionResultSchema = z.object({
+  status: z.string(),
+  id: optionalString,
+  request_id: optionalString,
+  event_cursor: z.union([z.string(), z.number().int().nonnegative()]).optional(),
+});
 
 export type UpstreamHealth = z.infer<typeof UpstreamHealthSchema>;
 export type UpstreamCity = z.infer<typeof UpstreamCitySchema>;
@@ -275,6 +253,7 @@ export type UpstreamSession = z.infer<typeof UpstreamSessionSchema>;
 export type UpstreamConvoy = z.infer<typeof UpstreamConvoySchema>;
 export type UpstreamEvent = z.infer<typeof UpstreamEventSchema>;
 export type UpstreamWorkItem = z.infer<typeof UpstreamWorkItemSchema>;
+export type UpstreamBead = z.infer<typeof UpstreamBeadSchema>;
 
 export type GasCityClientErrorCode =
   | "invalid-endpoint"
@@ -612,6 +591,13 @@ export class GasCityClient {
     if (rigName) query.set("rig", rigName);
     return this.request(`v0/city/${encodeURIComponent(cityName)}/beads?${query}`, {
       schema: UpstreamWorkItemsSchema,
+      signal,
+    });
+  }
+
+  bead(cityName: string, id: string, signal?: AbortSignal) {
+    return this.request(`v0/city/${encodeURIComponent(cityName)}/bead/${encodeURIComponent(id)}`, {
+      schema: UpstreamBeadSchema,
       signal,
     });
   }

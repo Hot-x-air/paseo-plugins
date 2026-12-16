@@ -23,6 +23,7 @@ import {
   type GasCitySettings,
   type GasCityWorkItem,
   getCityRigSnapshot,
+  getWorkDetail,
   listAttention,
   listConvoys,
   listEvents,
@@ -38,11 +39,15 @@ import {
   convoyProgress,
   type DashboardRow,
   type DashboardSection,
+  foldLabel,
+  metaLine,
   presentSection,
   refreshPresentation,
   type SessionActionName,
   sessionAccessibilityLabel,
   sessionActionsFor,
+  sessionName,
+  sessionRole,
 } from "./view-model";
 
 interface CityOperationsProps extends PluginHostProps {
@@ -78,8 +83,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
 
-function relativeTime(value: string | null): string {
-  if (!value) return "never";
+function relativeTime(value: string | null): string | null {
+  if (!value) return null;
   const ageMs = Date.now() - Date.parse(value);
   if (!Number.isFinite(ageMs) || ageMs < 0) return value;
   const minutes = Math.floor(ageMs / 60_000);
@@ -160,10 +165,7 @@ function activeSessionSummary(items: readonly GasCitySession[] | undefined): str
   if (!items) return null;
   const active = items.filter((item) => item.running);
   if (active.length === 0) return "No sessions active.";
-  const names = active
-    .slice(0, 3)
-    .map((item) => item.title)
-    .join(", ");
+  const names = active.slice(0, 3).map(sessionName).join(", ");
   const overflow = active.length > 3 ? ` +${active.length - 3}` : "";
   return `${active.length} ${active.length === 1 ? "session" : "sessions"} active · ${names}${overflow}`;
 }
@@ -226,7 +228,7 @@ function AttentionRow({
           {item.message}
         </Text>
         <Text style={styles.rowMeta}>
-          {item.kind} · {item.code} · {relativeTime(item.observedAt)}
+          {metaLine(item.kind, item.code, relativeTime(item.observedAt))}
         </Text>
         {onRespond ? (
           <View style={styles.rowActions}>
@@ -248,17 +250,22 @@ function AttentionRow({
 
 function ConvoyRow({
   item,
+  onOpen,
   styles,
   theme,
 }: {
   item: GasCityConvoy;
+  onOpen: () => void;
   styles: Styles;
   theme: PluginHostProps["theme"];
 }) {
+  const progress = convoyProgress(item);
   return (
-    <View
-      accessibilityLabel={`${item.title}. ${item.status}. ${convoyProgress(item)}.`}
-      style={styles.ledgerRow}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${metaLine(item.title, item.status, progress, item.assignee)}. Open details.`}
+      onPress={onOpen}
+      style={({ pressed }) => [styles.ledgerRow, pressed && styles.pressed]}
     >
       <View style={styles.rowSignal}>
         <Icon
@@ -269,35 +276,62 @@ function ConvoyRow({
       </View>
       <View style={styles.rowBody}>
         <View style={styles.rowTop}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
+          <Text style={styles.rowTitle} numberOfLines={2}>
             {item.title}
           </Text>
-          <Text style={styles.badgeText}>
-            {item.priority === null ? "P–" : `P${item.priority}`}
-          </Text>
+          {progress ? <Text style={styles.badgeText}>{progress}</Text> : null}
         </View>
-        <Text style={styles.rowMessage}>{convoyProgress(item)}</Text>
         <Text style={styles.rowMeta}>
-          {item.id} · {item.assignee ?? "unassigned"} · {item.status}
+          {metaLine(item.assignee, item.status, item.blocked && "blocked", item.rigName)}
         </Text>
       </View>
-    </View>
+    </Pressable>
+  );
+}
+
+function FoldRow({
+  hidden,
+  showing,
+  onToggle,
+  styles,
+  theme,
+}: {
+  hidden: number;
+  showing: boolean;
+  onToggle: () => void;
+  styles: Styles;
+  theme: PluginHostProps["theme"];
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={foldLabel({ hidden, showing })}
+      onPress={onToggle}
+      style={({ pressed }) => [styles.inlineState, pressed && styles.pressed]}
+    >
+      <Icon name={showing ? "EyeOff" : "Eye"} size={14} color={theme.colors.foregroundMuted} />
+      <Text style={styles.inlineStateText}>{foldLabel({ hidden, showing })}</Text>
+    </Pressable>
   );
 }
 
 function WorkRow({
   item,
+  onOpen,
   styles,
   theme,
 }: {
   item: GasCityWorkItem;
+  onOpen: () => void;
   styles: Styles;
   theme: PluginHostProps["theme"];
 }) {
   return (
-    <View
-      accessibilityLabel={`${item.title}. ${item.status}. ${item.type}.`}
-      style={styles.ledgerRow}
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${metaLine(item.title, item.status, item.type, item.assignee)}. Open details.`}
+      onPress={onOpen}
+      style={({ pressed }) => [styles.ledgerRow, pressed && styles.pressed]}
     >
       <View style={styles.rowSignal}>
         <Icon
@@ -308,21 +342,23 @@ function WorkRow({
       </View>
       <View style={styles.rowBody}>
         <View style={styles.rowTop}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
+          <Text style={styles.rowTitle} numberOfLines={2}>
             {item.title}
           </Text>
-          <Text style={styles.badgeText}>
-            {item.priority === null ? "P–" : `P${item.priority}`}
-          </Text>
+          {item.priority === null ? null : (
+            <Text style={styles.badgeText}>{`P${item.priority}`}</Text>
+          )}
         </View>
-        <Text style={styles.rowMessage} numberOfLines={1}>
-          {item.id} · {item.type}
-        </Text>
         <Text style={styles.rowMeta}>
-          {item.assignee ?? "unassigned"} · {item.status}
+          {metaLine(
+            item.status.replace(/_/g, " "),
+            item.type,
+            item.assignee,
+            item.blocked && "blocked",
+          )}
         </Text>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -354,7 +390,7 @@ function EventRow({
           </Text>
         ) : null}
         <Text style={styles.rowMeta}>
-          {item.actor ?? "system"} · {relativeTime(item.timestamp)}
+          {metaLine(item.actor ?? "system", relativeTime(item.timestamp))}
         </Text>
       </View>
     </View>
@@ -380,6 +416,9 @@ export function CityOperations({
   const loadWork = useRpc(listWork);
   const loadEvents = useRpc(listEvents);
   const loadAttention = useRpc(listAttention);
+  const loadWorkDetail = useRpc(getWorkDetail);
+  const [showPlumbing, setShowPlumbing] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const runDispatch = useRpc(dispatchWork);
   const runSessionAction = useRpc(performSessionAction);
   const [dispatchOpen, setDispatchOpen] = useState(false);
@@ -408,8 +447,8 @@ export function CityOperations({
     refetchInterval: settings.refreshIntervalMs,
   });
   const convoysQuery = useQuery({
-    queryKey: [...queryRoot, "convoys"],
-    queryFn: () => loadConvoys(scope),
+    queryKey: [...queryRoot, "convoys", showPlumbing],
+    queryFn: () => loadConvoys({ ...scope, includePlumbing: showPlumbing }),
     refetchInterval: settings.refreshIntervalMs,
   });
   const workQuery = useQuery({
@@ -427,6 +466,11 @@ export function CityOperations({
     queryFn: () => loadAttention(scope),
     refetchInterval: settings.refreshIntervalMs,
   });
+  const detailQuery = useQuery({
+    queryKey: [...queryRoot, "detail", detailId],
+    queryFn: () => loadWorkDetail({ cityName, id: detailId ?? "" }),
+    enabled: detailId !== null,
+  });
 
   const baseSections = useMemo(
     () =>
@@ -436,11 +480,20 @@ export function CityOperations({
         convoys: convoysQuery.data,
         work: workQuery.data,
         events: eventsQuery.data,
+        showPlumbing,
       }),
-    [attentionQuery.data, convoysQuery.data, eventsQuery.data, sessionsQuery.data, workQuery.data],
+    [
+      attentionQuery.data,
+      convoysQuery.data,
+      eventsQuery.data,
+      sessionsQuery.data,
+      showPlumbing,
+      workQuery.data,
+    ],
   );
   const sections = useMemo(() => {
-    const queries = [attentionQuery, sessionsQuery, convoysQuery, workQuery, eventsQuery];
+    // Same order as buildDashboardSections.
+    const queries = [attentionQuery, sessionsQuery, workQuery, convoysQuery, eventsQuery];
     return baseSections.map((section, index) => {
       const query = queries[index];
       return presentSection(section, {
@@ -452,7 +505,18 @@ export function CityOperations({
     });
   }, [attentionQuery, baseSections, convoysQuery, eventsQuery, sessionsQuery, workQuery]);
 
+  const failedPart = (
+    [
+      ["city summary", snapshotQuery],
+      ["sessions", sessionsQuery],
+      ["convoys", convoysQuery],
+      ["work", workQuery],
+      ["events", eventsQuery],
+      ["attention", attentionQuery],
+    ] as const
+  ).find(([, query]) => query.error)?.[0];
   const refresh = refreshPresentation({
+    failedPart,
     hasData: snapshotQuery.data !== undefined,
     isPending: snapshotQuery.isPending,
     isFetching:
@@ -601,32 +665,59 @@ export function CityOperations({
 
   function renderSession(item: GasCitySession) {
     const actions = sessionActionsFor(item);
+    const state = item.needsInput ? "needs input" : item.state;
+    const signal = item.needsInput ? "pending" : item.state;
+    // Gas City sessions are not Paseo agents, so a tap opens the steer sheet, not a Paseo chat.
     return (
-      <View accessibilityLabel={sessionAccessibilityLabel(item)} style={styles.row}>
+      <Pressable
+        accessibilityRole={actions.length > 0 ? "button" : undefined}
+        accessibilityLabel={sessionAccessibilityLabel(item)}
+        disabled={actions.length === 0}
+        onPress={() => openSessionActions(item)}
+        style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+      >
         <View style={styles.rowSignal}>
           <Icon
-            name={item.running ? "Activity" : "CirclePause"}
+            name={item.system ? "Cog" : item.running ? "Activity" : "CirclePause"}
             size={15}
-            color={rowSignalColor(item.state, theme.colors)}
+            color={rowSignalColor(signal, theme.colors)}
           />
         </View>
         <View style={styles.rowBody}>
           <View style={styles.rowTop}>
             <Text style={styles.rowTitle} numberOfLines={1}>
-              {item.title}
+              {sessionName(item)}
             </Text>
-            <Text style={[styles.badgeText, { color: rowSignalColor(item.state, theme.colors) }]}>
-              {item.state}
+            <Text style={[styles.badgeText, { color: rowSignalColor(signal, theme.colors) }]}>
+              {state}
             </Text>
           </View>
-          <Text style={styles.rowMessage} numberOfLines={1}>
-            {item.sessionName} · {item.provider}
-            {item.model ? ` / ${item.model}` : ""}
-          </Text>
+          {item.activeWorkTitle ? (
+            <Text style={styles.rowMessage} numberOfLines={2}>
+              {item.activeWorkTitle}
+            </Text>
+          ) : null}
           <Text style={styles.rowMeta}>
-            {item.rigName ?? "city"} · {item.activity ?? "idle"} · {relativeTime(item.lastActiveAt)}
+            {metaLine(
+              sessionRole(item),
+              item.rigName,
+              item.provider && (item.model ? `${item.provider} / ${item.model}` : item.provider),
+              item.activity,
+              relativeTime(item.lastActiveAt),
+            )}
           </Text>
           <View style={styles.rowActions}>
+            {item.activeWorkId ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open the work ${sessionName(item)} is on`}
+                onPress={() => setDetailId(item.activeWorkId)}
+                style={({ pressed }) => [styles.inlineButton, pressed && styles.pressed]}
+              >
+                <Icon name="FileText" size={13} color={theme.colors.foreground} />
+                <Text style={styles.inlineButtonText}>Work</Text>
+              </Pressable>
+            ) : null}
             {actions.length > 0 ? (
               <Pressable
                 accessibilityRole="button"
@@ -640,7 +731,7 @@ export function CityOperations({
             ) : null}
           </View>
         </View>
-      </View>
+      </Pressable>
     );
   }
 
@@ -677,16 +768,37 @@ export function CityOperations({
       );
     }
     if (item.kind === "session") return renderSession(item.item);
-    if (item.kind === "convoy") return <ConvoyRow item={item.item} styles={styles} theme={theme} />;
-    if (item.kind === "work") return <WorkRow item={item.item} styles={styles} theme={theme} />;
+    if (item.kind === "fold") {
+      return (
+        <FoldRow
+          hidden={item.hidden}
+          showing={item.showing}
+          onToggle={() => setShowPlumbing((value) => !value)}
+          styles={styles}
+          theme={theme}
+        />
+      );
+    }
+    if (item.kind === "convoy") {
+      const id = item.item.id;
+      return (
+        <ConvoyRow item={item.item} onOpen={() => setDetailId(id)} styles={styles} theme={theme} />
+      );
+    }
+    if (item.kind === "work") {
+      const id = item.item.id;
+      return (
+        <WorkRow item={item.item} onOpen={() => setDetailId(id)} styles={styles} theme={theme} />
+      );
+    }
     return <EventRow item={item.item} styles={styles} theme={theme} />;
   }
 
   const snapshot = snapshotQuery.data;
   const sessionSummary = activeSessionSummary(sessionsQuery.data?.items);
-  let body: ReactNode;
+  let header: ReactNode;
   if (snapshotQuery.isPending && !snapshot) {
-    body = (
+    header = (
       <StateCard
         title="Loading city operations"
         body="Reading the city, rig, and work state."
@@ -696,9 +808,9 @@ export function CityOperations({
       />
     );
   } else if (snapshotQuery.error && !snapshot) {
-    body = (
+    header = (
       <StateCard
-        title="Could not load city operations"
+        title="Could not load the city summary"
         body={errorMessage(snapshotQuery.error)}
         onRetry={() => void refreshAll()}
         styles={styles}
@@ -706,7 +818,7 @@ export function CityOperations({
       />
     );
   } else if (!snapshot) {
-    body = (
+    header = (
       <StateCard
         title="No city snapshot"
         body="The supervisor returned no usable city data."
@@ -716,7 +828,7 @@ export function CityOperations({
       />
     );
   } else {
-    const header = (
+    header = (
       <View style={styles.summary}>
         <View style={styles.summaryHeading}>
           <View style={styles.summaryTitleBlock}>
@@ -741,26 +853,18 @@ export function CityOperations({
             <Text style={styles.primaryButtonText}>Sling</Text>
           </Pressable>
         </View>
-        <ScrollView
-          style={styles.statsScroller}
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.statsRail}
-        >
+        {/* Wraps instead of scrolling sideways so every number fits a phone screen. */}
+        <View accessibilityLabel="City-wide totals" style={styles.statsRail}>
           <Stat
-            label="city-wide agents"
+            label="agents"
             value={`${snapshot.city.agents.running}/${snapshot.city.agents.total}`}
             styles={styles}
           />
-          <Stat label="city-wide sessions" value={snapshot.city.sessions.active} styles={styles} />
-          <Stat label="city-wide ready" value={snapshot.city.work.ready} styles={styles} />
-          <Stat
-            label="city-wide in progress"
-            value={snapshot.city.work.inProgress}
-            styles={styles}
-          />
-          <Stat label="city-wide open" value={snapshot.city.work.open} styles={styles} />
-        </ScrollView>
+          <Stat label="sessions" value={snapshot.city.sessions.active} styles={styles} />
+          <Stat label="ready" value={snapshot.city.work.ready} styles={styles} />
+          <Stat label="in progress" value={snapshot.city.work.inProgress} styles={styles} />
+          <Stat label="open" value={snapshot.city.work.open} styles={styles} />
+        </View>
         {sessionSummary ? <Text style={styles.sessionSummary}>{sessionSummary}</Text> : null}
         {snapshot.rig ? (
           <View style={styles.rigCard}>
@@ -826,41 +930,48 @@ export function CityOperations({
             </Text>
           </View>
         ) : null}
+        {snapshot.notes.map((note) => (
+          <Text key={note} style={styles.rowMeta}>
+            {note}
+          </Text>
+        ))}
         <Diagnostics diagnostics={snapshot.diagnostics} styles={styles} theme={theme} />
       </View>
     );
-
-    body = (
-      <SectionList<DashboardRow, DashboardSection>
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        sections={sections}
-        keyExtractor={(item, index) => {
-          if (item.kind === "attention") return `attention:${item.item.id}`;
-          if (item.kind === "session") return `session:${item.item.id}`;
-          if (item.kind === "convoy") return `convoy:${item.item.id}`;
-          if (item.kind === "work") return `work:${item.item.id}`;
-          if (item.kind === "event")
-            return `event:${item.item.cityName ?? "global"}:${item.item.sequence}`;
-          return `${item.kind}:${index}:${item.message}`;
-        }}
-        initialNumToRender={16}
-        maxToRenderPerBatch={12}
-        windowSize={7}
-        stickySectionHeadersEnabled={false}
-        ListHeaderComponent={header}
-        renderSectionHeader={({ section }) => (
-          <View style={styles.sectionHeader}>
-            <Text accessibilityRole="header" style={styles.sectionTitle}>
-              {section.title}
-            </Text>
-            {section.truncated ? <Text style={styles.truncated}>bounded result</Text> : null}
-          </View>
-        )}
-        renderItem={renderRow}
-      />
-    );
   }
+
+  // Sections load on their own, so a failed city summary does not hide them.
+  const body = (
+    <SectionList<DashboardRow, DashboardSection>
+      style={styles.list}
+      contentContainerStyle={styles.listContent}
+      sections={sections}
+      keyExtractor={(item, index) => {
+        if (item.kind === "attention") return `attention:${item.item.id}`;
+        if (item.kind === "session") return `session:${item.item.id}`;
+        if (item.kind === "convoy") return `convoy:${item.item.id}`;
+        if (item.kind === "work") return `work:${item.item.id}`;
+        if (item.kind === "fold") return "convoy-fold";
+        if (item.kind === "event")
+          return `event:${item.item.cityName ?? "global"}:${item.item.sequence}`;
+        return `${item.kind}:${index}:${item.message}`;
+      }}
+      initialNumToRender={16}
+      maxToRenderPerBatch={12}
+      windowSize={7}
+      stickySectionHeadersEnabled={false}
+      ListHeaderComponent={header}
+      renderSectionHeader={({ section }) => (
+        <View style={styles.sectionHeader}>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>
+            {section.title}
+          </Text>
+          {section.truncated ? <Text style={styles.truncated}>bounded result</Text> : null}
+        </View>
+      )}
+      renderItem={renderRow}
+    />
+  );
 
   const messageRequired =
     sessionAction === "message" ||
@@ -1158,6 +1269,68 @@ export function CityOperations({
           </View>
         </Modal.Content>
       </Modal>
+
+      <Modal
+        title={detailQuery.data?.title ?? "Work details"}
+        open={detailId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailId(null);
+        }}
+        icon={<Icon name="FileText" size={18} color={theme.colors.foreground} />}
+      >
+        <Modal.Content>
+          <View style={styles.modalBody}>
+            {detailQuery.isPending ? (
+              <ActivityIndicator color={theme.colors.accent} />
+            ) : detailQuery.error || !detailQuery.data ? (
+              <Text accessibilityRole="alert" style={styles.errorText}>
+                {errorMessage(detailQuery.error)}
+              </Text>
+            ) : (
+              <>
+                <Text style={styles.rowMeta}>
+                  {metaLine(
+                    detailQuery.data.id,
+                    detailQuery.data.status.replace(/_/g, " "),
+                    detailQuery.data.type,
+                    detailQuery.data.priority === null ? null : `P${detailQuery.data.priority}`,
+                    detailQuery.data.owner && `owner ${detailQuery.data.owner}`,
+                    relativeTime(detailQuery.data.updatedAt),
+                  )}
+                </Text>
+                {detailQuery.data.description ? (
+                  <ScrollView style={styles.detailScroll}>
+                    <Text style={styles.modalCopy}>{detailQuery.data.description}</Text>
+                  </ScrollView>
+                ) : null}
+                {detailQuery.data.tracked.map((tracked) => (
+                  <Pressable
+                    key={tracked.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Open ${tracked.title}`}
+                    onPress={() => setDetailId(tracked.id)}
+                    style={({ pressed }) => [styles.inlineState, pressed && styles.pressed]}
+                  >
+                    <Icon name="CircleDot" size={13} color={theme.colors.foregroundMuted} />
+                    <Text style={styles.inlineStateText}>
+                      {metaLine(tracked.title, tracked.status.replace(/_/g, " "))}
+                    </Text>
+                  </Pressable>
+                ))}
+              </>
+            )}
+            <View style={styles.modalActions}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setDetailId(null)}
+                style={({ pressed }) => [styles.secondaryButton, pressed && styles.pressed]}
+              >
+                <Text style={styles.secondaryButtonText}>Close</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal.Content>
+      </Modal>
     </View>
   );
 }
@@ -1223,18 +1396,19 @@ function createStyles(theme: PluginHostProps["theme"], compact: boolean) {
     },
     summaryMeta: { color: theme.colors.foregroundMuted, fontSize: 12 },
     sessionSummary: { color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 18 },
-    statsScroller: { flexGrow: 0 },
     statsRail: {
-      gap: 0,
+      flexDirection: "row",
+      flexWrap: "wrap",
       borderTopWidth: StyleSheet.hairlineWidth,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderColor: theme.colors.border,
     },
     stat: {
-      minWidth: compact ? 78 : 94,
+      flexGrow: 1,
+      minWidth: compact ? 64 : 94,
       gap: 2,
       paddingVertical: 9,
-      paddingHorizontal: 11,
+      paddingHorizontal: compact ? 8 : 11,
       borderRightWidth: StyleSheet.hairlineWidth,
       borderColor: theme.colors.border,
     },
@@ -1466,6 +1640,7 @@ function createStyles(theme: PluginHostProps["theme"], compact: boolean) {
       backgroundColor: theme.colors.surface1,
     },
     multilineInput: { minHeight: 96, textAlignVertical: "top" },
+    detailScroll: { maxHeight: 320 },
     lockedNotice: {
       flexDirection: "row",
       alignItems: "flex-start",
