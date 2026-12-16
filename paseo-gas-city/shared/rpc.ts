@@ -14,6 +14,7 @@ import {
   SessionActionResultSchema,
   SessionListSchema,
   SupervisorDiscoverySchema,
+  WorkDetailSchema,
   WorkListSchema,
   WorkspaceRigMappingSchema,
 } from "./schemas";
@@ -52,13 +53,19 @@ export const listSessions = defineRpc({
 
 export const listConvoys = defineRpc({
   name: "gas-city.list-convoys",
-  input: cityRigInput,
+  input: cityRigInput.extend({ includePlumbing: z.boolean().optional() }).strict(),
   output: ConvoyListSchema,
 });
 export const listWork = defineRpc({
   name: "gas-city.list-work",
   input: cityRigInput,
   output: WorkListSchema,
+});
+
+export const getWorkDetail = defineRpc({
+  name: "gas-city.get-work-detail",
+  input: z.object({ cityName: nameSchema, id: identifierSchema }).strict(),
+  output: WorkDetailSchema,
 });
 
 export const listEvents = defineRpc({

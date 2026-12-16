@@ -13,6 +13,7 @@ import {
   type GasCitySettings,
   type gasCitySettings,
   type getCityRigSnapshot,
+  type getWorkDetail,
   type listAttention,
   type listConvoys,
   type listEvents,
@@ -23,17 +24,20 @@ import {
   SessionActionResultSchema,
   SessionListSchema,
   SupervisorDiscoverySchema,
+  WorkDetailSchema,
   WorkListSchema,
 } from "../shared";
 import {
   GasCityClient,
   GasCityClientError,
+  type UpstreamBead,
   type UpstreamCity,
   type UpstreamConvoy,
   type UpstreamEvent,
   UpstreamEventSchema,
   type UpstreamRig,
   type UpstreamSession,
+  type UpstreamStatus,
   type UpstreamWorkItem,
 } from "./gas-city-client";
 import { mapWorkspaceToRig } from "./workspace-mapping";
@@ -70,6 +74,10 @@ export interface GasCityHandlers {
     input: RpcInput<typeof listWork>,
     context: PluginHandlerContext,
   ): Promise<RpcOutput<typeof listWork>>;
+  getWorkDetail(
+    input: RpcInput<typeof getWorkDetail>,
+    context: PluginHandlerContext,
+  ): Promise<RpcOutput<typeof getWorkDetail>>;
   listEvents(
     input: RpcInput<typeof listEvents>,
     context: PluginHandlerContext,
@@ -100,27 +108,101 @@ function refreshedAt(now: () => Date): string {
   return now().toISOString();
 }
 
-function safeError(action: string, error: unknown): Error {
+function publicMessage(action: string, error: unknown): string {
   if (error instanceof GasCityClientError) {
-    console.error("[paseo-gas-city] RPC failed", {
-      action,
-      code: error.code,
-      correlationId: error.correlationId,
-      status: error.status,
-    });
     if (error.code === "invalid-endpoint" || error.code === "endpoint-not-allowed") {
-      return new Error("Gas City endpoint configuration is invalid.");
+      return "Gas City endpoint configuration is invalid.";
     }
     if (error.code === "invalid-response" || error.code === "response-too-large") {
-      return new Error("Gas City returned an invalid response.");
+      return "Gas City returned an invalid response.";
     }
-    if (error.code === "timeout") return new Error("Gas City request timed out.");
-    if (error.code === "unreachable") return new Error("Gas City supervisor is unreachable.");
-    if (error.code === "canceled") return new Error("Gas City request was canceled.");
-    return new Error("Gas City request failed.");
+    if (error.code === "timeout") return "Gas City request timed out.";
+    if (error.code === "unreachable") return "Gas City supervisor is unreachable.";
+    if (error.code === "canceled") return "Gas City request was canceled.";
+    return "Gas City request failed.";
   }
-  console.error("[paseo-gas-city] RPC failed", { action, error });
-  return new Error(`Unable to ${action}. Check Paseo plugin logs for details.`);
+  return `Unable to ${action}. Check Paseo plugin logs for details.`;
+}
+
+function logFailure(label: string, action: string, error: unknown) {
+  console.error(
+    label,
+    error instanceof GasCityClientError
+      ? { action, code: error.code, correlationId: error.correlationId, status: error.status }
+      : { action, error },
+  );
+}
+
+function safeError(action: string, error: unknown): Error {
+  logFailure("[paseo-gas-city] RPC failed", action, error);
+  return new Error(publicMessage(action, error));
+}
+
+// Gas City's mail count has a 1 s budget and is often slow; it says nothing about the city's work.
+function isMailOnlyPartial(status: UpstreamStatus): boolean {
+  const errors = status.partial_errors ?? [];
+  return (
+    Boolean(status.partial) &&
+    errors.length > 0 &&
+    errors.every((error) => /^mail:/i.test(error.trim()))
+  );
+}
+
+function blockingPartial(status: UpstreamStatus): boolean {
+  return Boolean(status.partial) && !isMailOnlyPartial(status);
+}
+
+function metadataString(bead: { metadata?: Record<string, unknown> } | null, key: string) {
+  const value = bead?.metadata?.[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function trackedIds(bead: { dependencies?: { depends_on_id: string; type?: string }[] | null }) {
+  return (bead.dependencies ?? [])
+    .filter(({ type }) => type === "tracks")
+    .map(({ depends_on_id }) => depends_on_id);
+}
+
+const PLUMBING_TITLE = /^(input convoy for |sling-)/i;
+
+// Gas City marks auto-created convoys gc.synthetic; sling convoys carry no marker, so fall back to the title.
+function isPlumbingConvoy(convoy: UpstreamConvoy): boolean {
+  return metadataString(convoy, "gc.synthetic") === "true" || PLUMBING_TITLE.test(convoy.title);
+}
+
+type UpstreamSessions = Awaited<ReturnType<GasCityClient["sessions"]>>;
+
+/** Maps a session ID (the assignee Gas City records on beads) to the agent's name. */
+function agentNames(sessions: UpstreamSessions | null) {
+  const names = new Map<string, string>();
+  for (const session of sessions?.items ?? []) {
+    const name = session.agent_name || session.alias || session.title;
+    if (name) names.set(session.id, name);
+  }
+  return (assignee: string | undefined | null) =>
+    assignee ? (names.get(assignee) ?? assignee) : null;
+}
+
+const LOOKUP_CONCURRENCY = 8;
+// Bounds bead lookups per request; the rest keep their IDs and no progress.
+const MAX_ENRICHED_ROWS = 100;
+const BEAD_CACHE_TTL_MS = 15_000;
+const BEAD_CACHE_MAX = 2_000;
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index] as T, index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(LOOKUP_CONCURRENCY, items.length) }, worker));
+  return results;
 }
 
 function discoveryFailure(error: unknown, now: () => Date): RpcOutput<typeof discoverSupervisor> {
@@ -194,7 +276,12 @@ function submissionKinds(session: UpstreamSession): string[] {
     .slice(0, GAS_CITY_LIMITS.diagnostics);
 }
 
-function sessionItem(cityName: string, session: UpstreamSession) {
+function sessionItem(
+  cityName: string,
+  session: UpstreamSession,
+  needsInput: boolean,
+  work: UpstreamBead | null,
+) {
   return {
     id: session.id,
     cityName,
@@ -202,7 +289,11 @@ function sessionItem(cityName: string, session: UpstreamSession) {
     template: session.template,
     state: session.state,
     title: session.title,
-    provider: session.provider || "none", // control-dispatcher sessions have no LLM provider
+    agentName: nullable(session.agent_name),
+    role: nullable(session.pool) ?? nullable(session.template),
+    provider: nullable(session.provider), // control-dispatcher sessions have no LLM provider
+    system: !session.provider,
+    needsInput,
     sessionName: session.session_name,
     createdAt: session.created_at,
     lastActiveAt: nullable(session.last_active),
@@ -211,6 +302,8 @@ function sessionItem(cityName: string, session: UpstreamSession) {
     configuredNamedSession: session.configured_named_session ?? false,
     activity: nullable(session.activity),
     activeBeadId: nullable(session.active_bead),
+    activeWorkId: work?.id ?? null,
+    activeWorkTitle: work ? nullable(work.title) : null,
     model: nullable(session.model),
     kind: nullable(session.kind ?? session.agent_kind),
     submissionKinds: submissionKinds(session),
@@ -218,7 +311,7 @@ function sessionItem(cityName: string, session: UpstreamSession) {
 }
 
 function convoyItem(cityName: string, convoy: UpstreamConvoy, rigs: readonly UpstreamRig[]) {
-  const explicitRig = convoy.metadata?.rig;
+  const explicitRig = metadataString(convoy, "rig");
   const rigName = explicitRig && rigs.some(({ name }) => name === explicitRig) ? explicitRig : null;
   return {
     id: convoy.id,
@@ -230,13 +323,19 @@ function convoyItem(cityName: string, convoy: UpstreamConvoy, rigs: readonly Ups
     assignee: nullable(convoy.assignee),
     createdAt: convoy.created_at,
     updatedAt: nullable(convoy.updated_at),
-    totalWork: null,
-    closedWork: null,
+    totalWork: null as number | null,
+    closedWork: null as number | null,
     blocked: convoy.is_blocked ?? false,
+    plumbing: isPlumbingConvoy(convoy),
   };
 }
 
-function workItem(cityName: string, rigName: string | null, item: UpstreamWorkItem) {
+function workItem(
+  cityName: string,
+  rigName: string | null,
+  item: UpstreamWorkItem,
+  agentName: ReturnType<typeof agentNames>,
+) {
   return {
     id: item.id,
     cityName,
@@ -245,7 +344,7 @@ function workItem(cityName: string, rigName: string | null, item: UpstreamWorkIt
     status: item.status,
     type: item.issue_type,
     priority: item.priority ?? null,
-    assignee: nullable(item.assignee),
+    assignee: agentName(item.assignee),
     createdAt: item.created_at,
     updatedAt: nullable(item.updated_at),
     blocked: item.is_blocked ?? null,
@@ -346,6 +445,47 @@ export function createGasCityHandlers(
         allowRemoteEndpoint: settings.allowRemoteEndpoint,
       }));
   const now = dependencies.now ?? (() => new Date());
+  // shortcut: whole-map clear when full; move to an LRU if one city keeps more than 2,000 beads hot.
+  const beadCache = new Map<string, { at: number; bead: UpstreamBead | null }>();
+
+  /** One bead by ID, cached briefly; null when it is missing or the lookup fails. */
+  const lookupBead = async (client: GasCityClient, cityName: string, id: string) => {
+    const key = `${client.endpoint.href}|${cityName}|${id}`;
+    const at = now().getTime();
+    const cached = beadCache.get(key);
+    if (cached && at - cached.at < BEAD_CACHE_TTL_MS) return cached.bead;
+    try {
+      const bead = await client.bead(cityName, id);
+      if (beadCache.size >= BEAD_CACHE_MAX) beadCache.clear();
+      beadCache.set(key, { at, bead });
+      return bead;
+    } catch (error) {
+      if (error instanceof GasCityClientError && error.status === 404) {
+        beadCache.set(key, { at, bead: null });
+      } else {
+        logFailure("[paseo-gas-city] Bead lookup failed", "look up a bead", error);
+      }
+      return null;
+    }
+  };
+
+  /**
+   * The work bead a session is on. A session's active bead is usually a formula step
+   * ("Read assignment, implement..."); the real work hangs off the step's root workflow
+   * through its input convoy: step -> gc.root_bead_id -> gc.input_convoy_id -> tracks.
+   */
+  const resolveWork = async (client: GasCityClient, cityName: string, beadId: string) => {
+    const bead = await lookupBead(client, cityName, beadId);
+    const rootId = metadataString(bead, "gc.root_bead_id");
+    if (!bead || !rootId || rootId === bead.id) return bead;
+    const root = await lookupBead(client, cityName, rootId);
+    const convoyId =
+      metadataString(root, "gc.input_convoy_id") ?? metadataString(root, "gc.var.convoy_id");
+    const convoy = convoyId ? await lookupBead(client, cityName, convoyId) : null;
+    const workId = convoy ? trackedIds(convoy)[0] : undefined;
+    const work = workId ? await lookupBead(client, cityName, workId) : null;
+    return work ?? bead;
+  };
 
   const resources = async () => {
     const state = await settingsHandle.read();
@@ -435,9 +575,18 @@ export function createGasCityHandlers(
         ]);
         const city = (cities.items ?? []).find(({ name }) => name === input.cityName);
         const diagnostics: GasCityDiagnostic[] = [];
-        if (status.partial) {
+        const statusPartial = blockingPartial(status);
+        if (statusPartial) {
+          const detail = (status.partial_errors ?? []).join("; ");
           diagnostics.push(
-            diagnostic("partial-status", "Gas City reported an incomplete city snapshot.", true),
+            diagnostic(
+              "partial-status",
+              `Gas City reported an incomplete city snapshot${detail ? `: ${detail}` : "."}`.slice(
+                0,
+                GAS_CITY_LIMITS.errorMessage,
+              ),
+              true,
+            ),
           );
         }
         const rigItems = rigs.items ?? [];
@@ -475,8 +624,9 @@ export function createGasCityHandlers(
           },
           rig: selectedRig ? rigSummary(selectedRig) : null,
           rigs: rigItems.map(rigSummary),
-          partial: Boolean(status.partial) || (input.rigName !== null && selectedRig === null),
+          partial: statusPartial || (input.rigName !== null && selectedRig === null),
           diagnostics,
+          notes: isMailOnlyPartial(status) ? ["Mail count unavailable (Gas City was slow)."] : [],
           refreshedAt: refreshedAt(now),
         });
       } catch (error) {
@@ -487,10 +637,21 @@ export function createGasCityHandlers(
     async listSessions(input) {
       const { client } = await resources();
       try {
-        const response = await client.sessions(input.cityName);
-        const items = (response.items ?? [])
-          .filter((session) => input.rigName === null || session.rig === input.rigName)
-          .map((session) => sessionItem(input.cityName, session));
+        const [response, pending] = await Promise.all([
+          client.sessions(input.cityName),
+          client.pending(input.cityName).catch(() => null),
+        ]);
+        const waiting = new Set((pending?.items ?? []).map(({ session_id }) => session_id));
+        const scoped = (response.items ?? []).filter(
+          (session) => input.rigName === null || session.rig === input.rigName,
+        );
+        const items = await mapBounded(scoped, async (session, index) => {
+          const work =
+            session.active_bead && index < MAX_ENRICHED_ROWS
+              ? await resolveWork(client, input.cityName, session.active_bead)
+              : null;
+          return sessionItem(input.cityName, session, waiting.has(session.id), work);
+        });
         return SessionListSchema.parse({
           scope: input.rigName === null ? "city" : "rig",
           items,
@@ -505,20 +666,44 @@ export function createGasCityHandlers(
     async listConvoys(input) {
       const { client } = await resources();
       try {
-        const [response, rigs] = await Promise.all([
+        const [response, rigs, sessions] = await Promise.all([
           client.convoys(input.cityName),
           client.rigs(input.cityName),
+          client.sessions(input.cityName).catch(() => null),
         ]);
         const rigItems = rigs.items ?? [];
-        const items = (response.items ?? [])
-          .map((convoy) => convoyItem(input.cityName, convoy, rigItems))
+        const agentName = agentNames(sessions);
+        const scoped = (response.items ?? [])
+          .map((convoy) => ({ convoy, item: convoyItem(input.cityName, convoy, rigItems) }))
           .filter(
-            (convoy) =>
-              input.rigName === null || convoy.rigName === null || convoy.rigName === input.rigName,
+            ({ item }) =>
+              input.rigName === null || item.rigName === null || item.rigName === input.rigName,
           );
+        const visible = input.includePlumbing
+          ? scoped
+          : scoped.filter(({ item }) => !item.plumbing);
+        const items = await mapBounded(visible, async ({ convoy, item }, index) => {
+          if (index >= MAX_ENRICHED_ROWS) return item;
+          const tracked: UpstreamBead[] = [];
+          for (const id of trackedIds(convoy).slice(0, GAS_CITY_LIMITS.diagnostics)) {
+            const bead = await lookupBead(client, input.cityName, id);
+            if (bead) tracked.push(bead);
+          }
+          if (tracked.length === 0) return item;
+          const only = tracked.length === 1 ? tracked[0] : undefined;
+          return {
+            ...item,
+            // "input convoy for gc-x" says nothing; the tracked bead's title says what the work is.
+            title: item.plumbing && only?.title ? only.title : item.title,
+            assignee: item.assignee ?? (only ? agentName(only.assignee) : null),
+            totalWork: tracked.length,
+            closedWork: tracked.filter(({ status }) => status === "closed").length,
+          };
+        });
         return ConvoyListSchema.parse({
           scope: input.rigName === null ? "city" : "rig-and-unattributed",
           items,
+          hiddenPlumbing: scoped.length - visible.length,
           truncated: upstreamListTruncated(response),
           refreshedAt: refreshedAt(now),
         });
@@ -530,11 +715,15 @@ export function createGasCityHandlers(
     async listWork(input) {
       const { settings, client } = await resources();
       try {
-        const response = await client.work(input.cityName, input.rigName, settings.eventLimit);
+        const [response, sessions] = await Promise.all([
+          client.work(input.cityName, input.rigName, settings.eventLimit),
+          client.sessions(input.cityName).catch(() => null),
+        ]);
+        const agentName = agentNames(sessions);
         return WorkListSchema.parse({
           scope: input.rigName === null ? "city" : "rig",
           items: (response.items ?? []).map((item) =>
-            workItem(input.cityName, input.rigName, item),
+            workItem(input.cityName, input.rigName, item, agentName),
           ),
           truncated: upstreamListTruncated(response),
           partial: Boolean(response.partial),
@@ -542,6 +731,41 @@ export function createGasCityHandlers(
         });
       } catch (error) {
         throw safeError("list Gas City work", error);
+      }
+    },
+
+    async getWorkDetail(input) {
+      const { client } = await resources();
+      try {
+        const [bead, sessions] = await Promise.all([
+          client.bead(input.cityName, input.id),
+          client.sessions(input.cityName).catch(() => null),
+        ]);
+        const agentName = agentNames(sessions);
+        const tracked = await mapBounded(
+          trackedIds(bead).slice(0, GAS_CITY_LIMITS.diagnostics),
+          (id) => lookupBead(client, input.cityName, id),
+        );
+        return WorkDetailSchema.parse({
+          id: bead.id,
+          cityName: input.cityName,
+          title: bead.title || bead.id,
+          description: bead.description ? bead.description.slice(0, GAS_CITY_LIMITS.message) : null,
+          status: bead.status,
+          type: bead.issue_type,
+          priority: bead.priority ?? null,
+          owner: agentName(bead.assignee),
+          updatedAt: nullable(bead.updated_at),
+          tracked: tracked
+            .filter((entry): entry is UpstreamBead => entry !== null)
+            .map((entry) => ({
+              id: entry.id,
+              title: entry.title || entry.id,
+              status: entry.status,
+            })),
+        });
+      } catch (error) {
+        throw safeError("load the Gas City bead", error);
       }
     },
 
@@ -576,16 +800,31 @@ export function createGasCityHandlers(
     async listAttention(input) {
       const { client } = await resources();
       try {
-        const [status, sessions, convoys, pending, rigs] = await Promise.all([
+        const labels = ["city status", "sessions", "convoys", "pending input", "rigs"];
+        const settled = await Promise.allSettled([
           client.cityStatus(input.cityName),
           client.sessions(input.cityName),
           client.convoys(input.cityName),
           client.pending(input.cityName),
           client.rigs(input.cityName),
         ]);
+        const failed = settled.flatMap((result, index) =>
+          result.status === "rejected" ? [{ label: labels[index], error: result.reason }] : [],
+        );
+        // One slow or broken source must not hide the rest; only when all fail is it an error.
+        if (failed.length === settled.length) throw failed[0]?.error;
+        const ok = <T>(result: PromiseSettledResult<T>) =>
+          result.status === "fulfilled" ? result.value : null;
+        const status = ok(settled[0]);
+        const sessions = ok(settled[1]);
+        const convoys = ok(settled[2]);
+        const pending = ok(settled[3]);
+        const rigs = ok(settled[4]);
         const observedAt = refreshedAt(now);
-        const sessionById = new Map((sessions.items ?? []).map((session) => [session.id, session]));
-        const rigItems = rigs.items ?? [];
+        const sessionById = new Map(
+          (sessions?.items ?? []).map((session) => [session.id, session]),
+        );
+        const rigItems = rigs?.items ?? [];
         const items: Array<{
           id: string;
           cityName: string;
@@ -599,7 +838,23 @@ export function createGasCityHandlers(
           resourceId: string | null;
           observedAt: string;
         }> = [];
-        if (status.suspended) {
+        for (const { label, error } of failed) {
+          logFailure("[paseo-gas-city] Attention source unavailable", `read ${label}`, error);
+          items.push({
+            id: `city:${input.cityName}:unavailable:${label}`,
+            cityName: input.cityName,
+            rigName: null,
+            kind: "city",
+            severity: "info",
+            code: "source-unavailable",
+            title: `Could not check ${label}`,
+            message: publicMessage(`read ${label}`, error),
+            requestId: null,
+            resourceId: input.cityName,
+            observedAt,
+          });
+        }
+        if (status?.suspended) {
           items.push({
             id: `city:${input.cityName}:suspended`,
             cityName: input.cityName,
@@ -614,7 +869,7 @@ export function createGasCityHandlers(
             observedAt,
           });
         }
-        if (status.agents.quarantined > 0) {
+        if (status && status.agents.quarantined > 0) {
           items.push({
             id: `city:${input.cityName}:quarantined`,
             cityName: input.cityName,
@@ -629,7 +884,7 @@ export function createGasCityHandlers(
             observedAt,
           });
         }
-        if (status.partial) {
+        if (status && blockingPartial(status)) {
           items.push({
             id: `city:${input.cityName}:partial`,
             cityName: input.cityName,
@@ -638,13 +893,17 @@ export function createGasCityHandlers(
             severity: "warning",
             code: "partial-status",
             title: "City status is incomplete",
-            message: "One or more Gas City status backends did not respond.",
+            message:
+              `Gas City status backends did not respond: ${(status.partial_errors ?? []).join("; ") || "unknown"}`.slice(
+                0,
+                GAS_CITY_LIMITS.message,
+              ),
             requestId: null,
             resourceId: input.cityName,
             observedAt,
           });
         }
-        for (const entry of pending.items ?? []) {
+        for (const entry of pending?.items ?? []) {
           const session = sessionById.get(entry.session_id);
           if (input.rigName !== null && session?.rig !== input.rigName) continue;
           items.push({
@@ -654,14 +913,14 @@ export function createGasCityHandlers(
             kind: "session",
             severity: "warning",
             code: "interaction-pending",
-            title: `${session?.title ?? entry.session_id} needs input`,
+            title: `${session?.agent_name || session?.title || entry.session_id} needs input`,
             message: `The session is waiting for an operator response (${entry.kind}).`,
             requestId: entry.request_id,
             resourceId: entry.session_id,
             observedAt,
           });
         }
-        for (const convoy of convoys.items ?? []) {
+        for (const convoy of convoys?.items ?? []) {
           if (!convoy.is_blocked) continue;
           const rigName = convoyItem(input.cityName, convoy, rigItems).rigName;
           if (input.rigName !== null && rigName !== null && rigName !== input.rigName) continue;
@@ -679,8 +938,11 @@ export function createGasCityHandlers(
             observedAt,
           });
         }
-        const upstreamTruncated = [sessions, convoys, pending, rigs].some(upstreamListTruncated);
-        const truncated = items.length > GAS_CITY_LIMITS.attentionItems || upstreamTruncated;
+        const upstreamTruncated = [sessions, convoys, pending, rigs].some(
+          (response) => response !== null && upstreamListTruncated(response),
+        );
+        const truncated =
+          items.length > GAS_CITY_LIMITS.attentionItems || upstreamTruncated || failed.length > 0;
         return AttentionListSchema.parse({
           items: items.slice(0, GAS_CITY_LIMITS.attentionItems),
           scope: input.rigName === null ? "city" : "city-and-rig",

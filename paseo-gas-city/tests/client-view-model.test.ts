@@ -5,6 +5,8 @@ import {
   cityScreenParams,
   cityScreenTitle,
   convoyProgress,
+  foldLabel,
+  metaLine,
   parseCityParam,
   parseSlingArguments,
   presentSection,
@@ -12,6 +14,7 @@ import {
   selectAvailableCity,
   sessionAccessibilityLabel,
   sessionActionsFor,
+  sessionRole,
   supervisorHealth,
 } from "../client/view-model";
 import type { SupervisorDiscovery } from "../shared";
@@ -58,14 +61,14 @@ describe("Gas City dashboard view model", () => {
     expect(sections.map(({ title }) => title)).toEqual([
       "Attention · city + rig",
       "Sessions · mapped rig",
-      "Convoys · mapped rig + unattributed",
       "Work · mapped rig",
+      "Convoys · mapped rig + unattributed",
       "Recent events · city-wide",
     ]);
     expect(sections[0]?.data[0]).toMatchObject({ kind: "attention", item: { id: "critical" } });
     expect(sections[1]?.data[0]).toMatchObject({ kind: "session", item: { running: true } });
-    expect(sections[2]?.data[0]).toMatchObject({ kind: "convoy", item: { id: "blocked" } });
-    expect(sections[3]?.data[0]).toMatchObject({ kind: "work", item: { id: "al-123" } });
+    expect(sections[2]?.data[0]).toMatchObject({ kind: "work", item: { id: "al-123" } });
+    expect(sections[3]?.data[0]).toMatchObject({ kind: "convoy", item: { id: "blocked" } });
     expect(sections[4]?.data[0]).toMatchObject({ kind: "event", item: { sequence: 43 } });
   });
 
@@ -112,15 +115,15 @@ describe("Gas City dashboard view model", () => {
       item: { id: "session:al-session-1:pending" },
     });
     expect(sections[1]?.data[0]).toMatchObject({ kind: "session", item: { id: "al-session-1" } });
-    expect(sections[2]?.data[0]).toMatchObject({ kind: "convoy", item: { id: "al-convoy-1" } });
-    expect(sections[3]?.data[0]).toMatchObject({ kind: "work", item: { id: "al-123" } });
+    expect(sections[2]?.data[0]).toMatchObject({ kind: "work", item: { id: "al-123" } });
+    expect(sections[3]?.data[0]).toMatchObject({ kind: "convoy", item: { id: "al-convoy-1" } });
   });
 
   test("keeps every empty operational lane explicit", () => {
     const sections = buildDashboardSections({
       attention: { scope: "city", items: [], truncated: false },
       sessions: { scope: "city", items: [], truncated: false },
-      convoys: { scope: "city", items: [], truncated: false },
+      convoys: { scope: "city", items: [], hiddenPlumbing: 0, truncated: false },
       work: { scope: "city", items: [], truncated: false },
       events: { scope: "city", items: [], truncated: false },
     });
@@ -128,8 +131,8 @@ describe("Gas City dashboard view model", () => {
     expect(sections.map((section) => section.data[0])).toEqual([
       { kind: "empty", message: "No resources need attention." },
       { kind: "empty", message: "No sessions in this scope." },
-      { kind: "empty", message: "No convoys in this scope." },
       { kind: "empty", message: "No work in this scope." },
+      { kind: "empty", message: "No convoys in this scope." },
       { kind: "empty", message: "No recent events." },
     ]);
   });
@@ -163,7 +166,11 @@ describe("Gas City dashboard view model", () => {
         isFetching: false,
         error: new Error("offline"),
       }).data[0],
-    ).toEqual({ kind: "status", tone: "stale", message: "Refresh failed. Showing stale data." });
+    ).toEqual({
+      kind: "status",
+      tone: "stale",
+      message: "Refresh failed. Showing stale data. offline",
+    });
     expect(
       presentSection(section, { hasData: true, isPending: false, isFetching: true, error: null })
         .data[0],
@@ -178,7 +185,7 @@ describe("Gas City dashboard view model", () => {
         isFetching: false,
         error: new Error("offline"),
       }),
-    ).toEqual({ state: "error", label: "Load failed" });
+    ).toEqual({ state: "error", label: "Load failed (offline)" });
     expect(
       refreshPresentation({ hasData: true, isPending: false, isFetching: true, error: null }),
     ).toEqual({ state: "refreshing", label: "Refreshing stale data" });
@@ -189,7 +196,16 @@ describe("Gas City dashboard view model", () => {
         isFetching: false,
         error: new Error("offline"),
       }),
-    ).toEqual({ state: "stale", label: "Refresh failed · showing stale data" });
+    ).toEqual({ state: "stale", label: "Refresh failed (offline) · showing stale data" });
+    expect(
+      refreshPresentation({
+        hasData: true,
+        isPending: false,
+        isFetching: false,
+        error: new Error("Gas City request timed out."),
+        failedPart: "sessions",
+      }).label,
+    ).toBe("Refresh failed (sessions: Gas City request timed out) · showing stale data");
     expect(
       refreshPresentation({
         hasData: true,
@@ -245,11 +261,102 @@ describe("Gas City dashboard view model", () => {
   });
 
   test("builds concise accessible session and convoy descriptions", () => {
-    expect(sessionAccessibilityLabel(sessionsFixture.items[0])).toContain("Review API. running.");
-    expect(convoyProgress(convoysFixture.items[0])).toBe("2 of 4 work items closed");
-    expect(convoyProgress({ ...convoysFixture.items[0], totalWork: null })).toBe(
-      "Progress unavailable",
+    expect(sessionAccessibilityLabel(sessionsFixture.items[0])).toBe(
+      "reviewer-1. alpha/reviewer. running. Working on Ship the review API. Rig alpha. Provider codex.",
     );
+    expect(convoyProgress(convoysFixture.items[0])).toBe("2/4 done");
+    expect(convoyProgress({ ...convoysFixture.items[0], totalWork: null })).toBeNull();
+    expect(convoyProgress({ ...convoysFixture.items[0], totalWork: 0, closedWork: 0 })).toBeNull();
+  });
+
+  test("leaves empty row fields out instead of printing placeholders", () => {
+    expect(metaLine(null, "open", undefined, false, "", "reviewer-1")).toBe("open · reviewer-1");
+    expect(metaLine(null, undefined)).toBe("");
+    const system = {
+      ...sessionsFixture.items[0],
+      provider: null,
+      system: true,
+      agentName: "core.control-dispatcher",
+      role: "core.control-dispatcher",
+    };
+    expect(sessionRole(system)).toBe("system");
+    expect(sessionAccessibilityLabel(system)).not.toContain("Provider");
+    expect(sessionRole({ ...sessionsFixture.items[0], role: "reviewer-1" })).toBeNull();
+  });
+
+  test("puts sessions needing input or stuck first, and in-progress work before open work", () => {
+    const base = sessionsFixture.items[0];
+    const sections = buildDashboardSections({
+      attention: undefined,
+      sessions: {
+        ...sessionsFixture,
+        items: [
+          { ...base, id: "idle", running: false, state: "asleep" },
+          { ...base, id: "running" },
+          { ...base, id: "stuck", state: "stuck" },
+          { ...base, id: "asking", needsInput: true },
+        ],
+      },
+      work: {
+        ...workFixture,
+        items: [
+          { ...workFixture.items[0], id: "open-p0", status: "open", priority: 0 },
+          { ...workFixture.items[0], id: "doing-p3", status: "in_progress", priority: 3 },
+        ],
+      },
+      convoys: undefined,
+      events: undefined,
+    });
+    expect(sections[1]?.data.map((row) => row.kind === "session" && row.item.id)).toEqual([
+      "asking",
+      "stuck",
+      "running",
+      "idle",
+    ]);
+    expect(sections[2]?.data.map((row) => row.kind === "work" && row.item.id)).toEqual([
+      "doing-p3",
+      "open-p0",
+    ]);
+  });
+
+  test("folds auto-created convoys into one toggle row", () => {
+    const real = convoysFixture.items[0];
+    const hidden = buildDashboardSections({
+      attention: undefined,
+      sessions: undefined,
+      work: undefined,
+      convoys: { ...convoysFixture, items: [real], hiddenPlumbing: 482 },
+      events: undefined,
+    })[3];
+    expect(hidden?.data[0]).toEqual({ kind: "fold", hidden: 482, showing: false });
+    expect(hidden?.data[1]).toMatchObject({ kind: "convoy", item: { id: "al-convoy-1" } });
+    expect(foldLabel({ hidden: 482, showing: false })).toBe(
+      "482 auto-created convoys hidden · Show all",
+    );
+
+    const onlyPlumbing = buildDashboardSections({
+      attention: undefined,
+      sessions: undefined,
+      work: undefined,
+      convoys: { ...convoysFixture, items: [], hiddenPlumbing: 3 },
+      events: undefined,
+    })[3];
+    expect(onlyPlumbing?.data).toEqual([{ kind: "fold", hidden: 3, showing: false }]);
+
+    const shown = buildDashboardSections({
+      attention: undefined,
+      sessions: undefined,
+      work: undefined,
+      convoys: {
+        ...convoysFixture,
+        items: [real, { ...real, id: "input", plumbing: true }],
+        hiddenPlumbing: 0,
+      },
+      events: undefined,
+      showPlumbing: true,
+    })[3];
+    expect(shown?.data[0]).toEqual({ kind: "fold", hidden: 1, showing: true });
+    expect(foldLabel({ hidden: 1, showing: true })).toBe("Showing 1 auto-created convoy · Hide");
   });
 });
 

@@ -165,6 +165,8 @@ export const CityRigSnapshotSchema = z
     rigs: z.array(RigSummarySchema).max(GAS_CITY_LIMITS.rigs),
     partial: z.boolean(),
     diagnostics: z.array(GasCityDiagnosticSchema).max(GAS_CITY_LIMITS.diagnostics),
+    /** Minor, non-blocking gaps (for example a slow mail count), shown as a small note. */
+    notes: z.array(boundedString(GAS_CITY_LIMITS.errorMessage)).max(GAS_CITY_LIMITS.diagnostics),
     refreshedAt: timestampSchema,
   })
   .strict();
@@ -177,7 +179,12 @@ export const GasCitySessionSchema = z
     template: nameSchema,
     state: statusSchema,
     title: titleSchema,
-    provider: nameSchema,
+    agentName: nameSchema.nullable(),
+    role: boundedNullableString(GAS_CITY_LIMITS.name),
+    /** null for system sessions (for example control-dispatcher) that run no model. */
+    provider: nameSchema.nullable(),
+    system: z.boolean(),
+    needsInput: z.boolean(),
     sessionName: nameSchema,
     createdAt: timestampSchema,
     lastActiveAt: timestampSchema.nullable(),
@@ -186,6 +193,9 @@ export const GasCitySessionSchema = z
     configuredNamedSession: z.boolean(),
     activity: boundedNullableString(GAS_CITY_LIMITS.status),
     activeBeadId: identifierSchema.nullable(),
+    /** The assigned work bead behind the active formula step, resolved for display. */
+    activeWorkId: identifierSchema.nullable(),
+    activeWorkTitle: boundedNullableString(GAS_CITY_LIMITS.title),
     model: boundedNullableString(GAS_CITY_LIMITS.name),
     kind: boundedNullableString(GAS_CITY_LIMITS.status),
     submissionKinds: z.array(statusSchema).max(GAS_CITY_LIMITS.diagnostics),
@@ -215,6 +225,8 @@ export const GasCityConvoySchema = z
     totalWork: countSchema.nullable(),
     closedWork: countSchema.nullable(),
     blocked: z.boolean(),
+    /** Auto-created plumbing (input or sling convoys), hidden by default. */
+    plumbing: z.boolean(),
   })
   .strict()
   .refine(
@@ -229,6 +241,7 @@ export const ConvoyListSchema = z
   .object({
     scope: z.enum(["city", "rig-and-unattributed"]),
     items: z.array(GasCityConvoySchema).max(GAS_CITY_LIMITS.convoys),
+    hiddenPlumbing: countSchema,
     truncated: z.boolean(),
     refreshedAt: timestampSchema,
   })
@@ -279,6 +292,23 @@ export const EventListSchema = z
     cursor: boundedNullableString(GAS_CITY_LIMITS.cursor),
     truncated: z.boolean(),
     refreshedAt: timestampSchema,
+  })
+  .strict();
+
+export const WorkDetailSchema = z
+  .object({
+    id: identifierSchema,
+    cityName: nameSchema,
+    title: titleSchema,
+    description: boundedNullableString(GAS_CITY_LIMITS.message),
+    status: statusSchema,
+    type: statusSchema,
+    priority: z.number().int().min(0).max(4).nullable(),
+    owner: boundedNullableString(GAS_CITY_LIMITS.name),
+    updatedAt: timestampSchema.nullable(),
+    tracked: z
+      .array(z.object({ id: identifierSchema, title: titleSchema, status: statusSchema }).strict())
+      .max(GAS_CITY_LIMITS.diagnostics),
   })
   .strict();
 
@@ -418,6 +448,7 @@ export type GasCitySession = z.infer<typeof GasCitySessionSchema>;
 export type SessionList = z.infer<typeof SessionListSchema>;
 export type GasCityConvoy = z.infer<typeof GasCityConvoySchema>;
 export type ConvoyList = z.infer<typeof ConvoyListSchema>;
+export type WorkDetail = z.infer<typeof WorkDetailSchema>;
 export type GasCityWorkItem = z.infer<typeof GasCityWorkItemSchema>;
 export type WorkList = z.infer<typeof WorkListSchema>;
 export type GasCityEvent = z.infer<typeof GasCityEventSchema>;
