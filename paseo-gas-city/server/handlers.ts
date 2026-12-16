@@ -202,7 +202,7 @@ function sessionItem(cityName: string, session: UpstreamSession) {
     template: session.template,
     state: session.state,
     title: session.title,
-    provider: session.provider,
+    provider: session.provider || "none", // control-dispatcher sessions have no LLM provider
     sessionName: session.session_name,
     createdAt: session.created_at,
     lastActiveAt: nullable(session.last_active),
