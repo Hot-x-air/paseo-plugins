@@ -695,7 +695,7 @@ export function createGasCityHandlers(
             ...item,
             // "input convoy for gc-x" says nothing; the tracked bead's title says what the work is.
             title: item.plumbing && only?.title ? only.title : item.title,
-            assignee: item.assignee ?? (only ? agentName(only.assignee) : null),
+            assignee: item.assignee ?? agentName(tracked.find((bead) => bead.assignee)?.assignee),
             totalWork: tracked.length,
             closedWork: tracked.filter(({ status }) => status === "closed").length,
           };
