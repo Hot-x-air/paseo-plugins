@@ -17,7 +17,7 @@ export const GAS_CITY_LIMITS = {
   cities: 128,
   rigs: 512,
   sessions: 1_000,
-  convoys: 500,
+  convoys: 1_000,
   workItems: 500,
   events: 500,
   attentionItems: 500,

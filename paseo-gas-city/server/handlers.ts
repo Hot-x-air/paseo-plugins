@@ -170,6 +170,19 @@ function isPlumbingConvoy(convoy: UpstreamConvoy): boolean {
   return metadataString(convoy, "gc.synthetic") === "true" || PLUMBING_TITLE.test(convoy.title);
 }
 
+const PLUMBING_TYPES = new Set(["session", "message", "convoy", "molecule"]);
+
+// Gas City keeps sessions, mail, formula steps and wisps (nudges, order runs) in the bead store;
+// none of them is work to read.
+function isPlumbingBead(item: UpstreamWorkItem): boolean {
+  return (
+    PLUMBING_TYPES.has(item.issue_type) ||
+    item.id.includes("-wisp-") ||
+    metadataString(item, "gc.root_bead_id") !== null ||
+    metadataString(item, "gc.kind") !== null
+  );
+}
+
 type UpstreamSessions = Awaited<ReturnType<GasCityClient["sessions"]>>;
 
 /** Maps a session ID (the assignee Gas City records on beads) to the agent's name. */
@@ -715,18 +728,33 @@ export function createGasCityHandlers(
     async listWork(input) {
       const { settings, client } = await resources();
       try {
-        const [response, sessions] = await Promise.all([
-          client.work(input.cityName, input.rigName, settings.eventLimit),
+        // The bead list is newest first, so in-progress work is read apart or new beads push it out.
+        const [inProgress, open, sessions] = await Promise.all([
+          client.work(input.cityName, input.rigName, "in_progress"),
+          client.work(input.cityName, input.rigName, "open"),
           client.sessions(input.cityName).catch(() => null),
         ]);
         const agentName = agentNames(sessions);
+        // Keyed by ID: a bead that changes status between the two reads is in both.
+        const work = new Map(
+          [...(open.items ?? []), ...(inProgress.items ?? [])]
+            .filter((item) => !isPlumbingBead(item))
+            .map((item) => [item.id, item] as const),
+        );
+        const items = [...work.values()].sort(
+          (left, right) =>
+            Number(right.status === "in_progress") - Number(left.status === "in_progress"),
+        );
         return WorkListSchema.parse({
           scope: input.rigName === null ? "city" : "rig",
-          items: (response.items ?? []).map((item) =>
-            workItem(input.cityName, input.rigName, item, agentName),
-          ),
-          truncated: upstreamListTruncated(response),
-          partial: Boolean(response.partial),
+          items: items
+            .slice(0, settings.eventLimit)
+            .map((item) => workItem(input.cityName, input.rigName, item, agentName)),
+          truncated:
+            items.length > settings.eventLimit ||
+            upstreamListTruncated(inProgress) ||
+            upstreamListTruncated(open),
+          partial: Boolean(inProgress.partial) || Boolean(open.partial),
           refreshedAt: refreshedAt(now),
         });
       } catch (error) {
