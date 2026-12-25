@@ -292,6 +292,7 @@ describe("Gas City dashboard view model", () => {
         ...sessionsFixture,
         items: [
           { ...base, id: "idle", running: false, state: "asleep" },
+          { ...base, id: "starting", running: false, state: "start-pending" },
           { ...base, id: "running" },
           { ...base, id: "stuck", state: "stuck" },
           { ...base, id: "asking", needsInput: true },
@@ -312,6 +313,7 @@ describe("Gas City dashboard view model", () => {
       "stuck",
       "running",
       "idle",
+      "starting",
     ]);
     expect(sections[2]?.data.map((row) => row.kind === "work" && row.item.id)).toEqual([
       "doing-p3",

@@ -201,12 +201,12 @@ export const UpstreamWorkItemSchema = z.object({
   updated_at: optionalString,
   assignee: optionalString,
   is_blocked: z.boolean().optional(),
+  metadata: metadataRecord,
 });
 
 // One bead from /bead/{id}: work items and convoys share this shape.
 export const UpstreamBeadSchema = UpstreamWorkItemSchema.extend({
   description: optionalString,
-  metadata: metadataRecord,
   dependencies: dependencyList,
 });
 
@@ -586,8 +586,13 @@ export class GasCityClient {
     );
   }
 
-  work(cityName: string, rigName: string | null, limit: number, signal?: AbortSignal) {
-    const query = new URLSearchParams({ limit: String(limit) });
+  work(
+    cityName: string,
+    rigName: string | null,
+    status: "in_progress" | "open",
+    signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams({ status, limit: String(GAS_CITY_LIMITS.workItems) });
     if (rigName) query.set("rig", rigName);
     return this.request(`v0/city/${encodeURIComponent(cityName)}/beads?${query}`, {
       schema: UpstreamWorkItemsSchema,

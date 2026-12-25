@@ -66,7 +66,8 @@ const STUCK_STATE = /stuck|error|fail|quarantin|blocked|waiting|pending|crash/i;
 /** Lower ranks first: needs input, stuck, running, then the rest. */
 function sessionRank(session: GasCitySession): number {
   if (session.needsInput) return 0;
-  if (STUCK_STATE.test(session.state)) return 1;
+  // start-pending is a normal start, not a session that waits for someone.
+  if (session.state !== "start-pending" && STUCK_STATE.test(session.state)) return 1;
   if (session.running) return 2;
   return 3;
 }

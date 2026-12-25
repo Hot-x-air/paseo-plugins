@@ -224,18 +224,35 @@ const beadsById: Record<string, unknown> = {
   },
 };
 
-const beadsList = {
+// The live bead list on 2026-12-25: the newest rows are sessions, mail, convoys and formula steps.
+const row = (id: string, issue_type: string, status: string, metadata = {}) => ({
+  id,
+  title: id,
+  status,
+  issue_type,
+  created_at: "2026-12-25T01:00:00Z",
+  metadata,
+});
+const inProgressBeads = {
   items: [
-    {
-      id: "cty-open",
-      title: "Verify on the phone",
-      status: "open",
-      issue_type: "task",
-      assignee: "reviewer",
-      created_at: "2026-12-16T08:30:00Z",
-    },
+    row("root", "task", "in_progress", { "gc.kind": "workflow" }),
+    row("step", "task", "in_progress", { "gc.root_bead_id": "root" }),
+    row("doing", "task", "in_progress"),
+    row("moved", "bug", "in_progress"),
   ],
-  total: 1,
+  total: 4,
+};
+const openBeads = {
+  items: [
+    row("seat", "session", "open"),
+    row("mail", "message", "open"),
+    row("convoy", "convoy", "open"),
+    row("patrol", "molecule", "open"),
+    row("gc-wisp-7qgd08", "chore", "open"),
+    row("moved", "bug", "open"),
+    row("next", "chore", "open"),
+  ],
+  total: 7,
 };
 
 function liveFetch(overrides: { failPath?: string } = {}) {
@@ -252,7 +269,10 @@ function liveFetch(overrides: { failPath?: string } = {}) {
     if (path === `/v0/city/${city}/sessions`) return Promise.resolve(jsonResponse(sessions));
     if (path === `/v0/city/${city}/pending`) return Promise.resolve(jsonResponse(pending));
     if (path === `/v0/city/${city}/convoys`) return Promise.resolve(jsonResponse(convoys));
-    if (path === `/v0/city/${city}/beads`) return Promise.resolve(jsonResponse(beadsList));
+    if (path === `/v0/city/${city}/beads`) {
+      const status = url.searchParams.get("status");
+      return Promise.resolve(jsonResponse(status === "in_progress" ? inProgressBeads : openBeads));
+    }
     if (path.startsWith(`/v0/city/${city}/bead/`)) {
       const bead = beadsById[path.slice(`/v0/city/${city}/bead/`.length)];
       return Promise.resolve(
@@ -385,6 +405,17 @@ describe("Gas City handlers with live-shaped payloads", () => {
     });
     const sling = shown.items.find((item) => item.id === "cty-19i");
     expect(sling).toMatchObject({ plumbing: true, title: "Fix dashboard convoy rows" });
+  });
+
+  test("lists real work only, in-progress first, without sessions, mail or formula steps", async () => {
+    const { handlers, context } = fixture();
+    const work = await handlers.listWork(scope, context);
+    expect(work.items.map(({ id, status }) => [id, status])).toEqual([
+      ["moved", "in_progress"],
+      ["doing", "in_progress"],
+      ["next", "open"],
+    ]);
+    expect(work.truncated).toBe(false);
   });
 
   test("resolves bead detail with title, description, status, owner and tracked beads", async () => {
